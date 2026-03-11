@@ -14,6 +14,8 @@
 - 📈 **相对调节**: 在当前亮度基础上增加或减少亮度
 - 🖥️ **多显示器支持**: 可同时控制所有显示器或指定特定显示器
 - 🛡️ **资源管理**: 自动管理显示器句柄，防止资源泄漏
+- 🎨 **对比度控制**: 设置和查询显示器对比度 (0-100%)
+- 🌈 **RGB 增益查询**: 查询显示器的红/绿/蓝增益信息（设置功能因硬件兼容性问题已禁用）
 
 ## 📋 系统要求
 
@@ -180,6 +182,136 @@ python monitor_brightness.py
 {"delta": 5, "monitor_description": "LG"}
 ```
 
+### 4. `set_contrast` - 设置对比度
+
+将显示器对比度设置为指定百分比。
+
+**参数**:
+| 参数名 | 类型 | 必填 | 描述 |
+|--------|------|------|------|
+| `contrast` | integer | ✅ | 目标对比度百分比 (0-100) |
+| `monitor_description` | string | ❌ | 显示器描述关键字，用于指定特定显示器 |
+
+**示例**:
+```json
+// 将所有显示器对比度设置为 70%
+{"contrast": 70}
+
+// 仅设置 Dell 显示器
+{"contrast": 80, "monitor_description": "Dell"}
+```
+
+### 5. `get_contrast` - 获取对比度信息
+
+获取显示器的当前对比度信息。
+
+**参数**:
+| 参数名 | 类型 | 必填 | 描述 |
+|--------|------|------|------|
+| `monitor_description` | string | ❌ | 显示器描述关键字，用于指定特定显示器 |
+
+**返回示例**:
+```json
+{
+  "success": true,
+  "monitor_count": 1,
+  "monitors": [
+    {
+      "description": "Dell U2720Q",
+      "success": true,
+      "current": 70,
+      "min": 0,
+      "max": 100,
+      "percent": 70
+    }
+  ]
+}
+```
+
+### 6. `get_gain` - 获取指定颜色增益
+
+获取显示器指定颜色通道的增益信息。
+
+**参数**:
+| 参数名 | 类型 | 必填 | 描述 |
+|--------|------|------|------|
+| `color` | string | ✅ | 颜色通道：`red`、`green` 或 `blue` |
+| `monitor_description` | string | ❌ | 显示器描述关键字 |
+
+**返回示例**:
+```json
+{
+  "success": true,
+  "monitor_count": 1,
+  "monitors": [
+    {
+      "description": "Dell U2720Q",
+      "success": true,
+      "current": 50,
+      "min": 1,
+      "max": 100,
+      "percent": 49
+    }
+  ]
+}
+```
+
+### 7. `get_all_gains` - 获取所有颜色增益
+
+一次性获取显示器所有 RGB 增益信息。
+
+**参数**:
+| 参数名 | 类型 | 必填 | 描述 |
+|--------|------|------|------|
+| `monitor_description` | string | ❌ | 显示器描述关键字 |
+
+**返回示例**:
+```json
+{
+  "success": true,
+  "monitor_count": 1,
+  "monitors": [
+    {
+      "description": "Dell U2720Q",
+      "success": true,
+      "gains": {
+        "red": {
+          "current": 50,
+          "min": 1,
+          "max": 100,
+          "percent": 49
+        },
+        "green": {
+          "current": 50,
+          "min": 1,
+          "max": 100,
+          "percent": 49
+        },
+        "blue": {
+          "current": 50,
+          "min": 1,
+          "max": 100,
+          "percent": 49
+        }
+      }
+    }
+  ]
+}
+```
+
+### ⚠️ 关于 RGB 增益设置的说明
+
+`set_gain` 工具已暂时禁用，原因如下：
+
+- **硬件兼容性差**: 许多显示器不支持通过 DDC/CI 写入 RGB 增益值
+- **只读限制**: 部分显示器允许读取增益值但不允许修改
+- **预设模式限制**: 显示器处于预设模式（如标准、游戏、电影等）时通常禁止修改
+
+如果未来需要启用此功能，请确保：
+1. 显示器处于用户自定义模式
+2. 在显示器 OSD 菜单中启用 DDC/CI 写入权限
+3. 不同显示器型号可能需要不同的处理方式
+
 ## 💡 使用示例
 
 ### 场景 1: 查询当前所有显示器状态
@@ -215,6 +347,26 @@ python monitor_brightness.py
 > AI: 好的。
 > *[使用 `set_brightness` 工具，brightness: 30, monitor_description: "Dell"]*
 > 已将 Dell 显示器亮度设置为 30%。
+
+### 场景 5: 调整对比度
+
+> 用户：把对比度调高一些
+
+> AI: 好的，我来帮你调整对比度。
+> *[先使用 `get_contrast` 查询当前值，再使用 `set_contrast` 设置为 75%]*
+> 已将对比度从 60% 调整为 75%。
+
+### 场景 6: 查询色彩平衡
+
+> 用户：我的显示器 RGB 增益设置怎么样？
+
+> AI: 让我帮你检查一下。
+> *[使用 `get_all_gains` 工具]*
+> 你的显示器 RGB 增益设置如下：
+> - 红色：50%
+> - 绿色：50%
+> - 蓝色：50%
+> 色彩平衡正常。
 
 ## 🔍 故障排除
 

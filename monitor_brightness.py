@@ -74,11 +74,31 @@ class MonitorController:
         # SetMonitorBrightness
         self.SetMonitorBrightness = dxva2.SetMonitorBrightness
         self.SetMonitorBrightness.argtypes = [
-            ctypes.wintypes.HANDLE, 
+            ctypes.wintypes.HANDLE,
             ctypes.wintypes.DWORD
         ]
         self.SetMonitorBrightness.restype = ctypes.wintypes.BOOL
-        
+
+        # GetVCPFeatureAndVCPFeatureReply
+        self.GetVCPFeatureAndVCPFeatureReply = dxva2.GetVCPFeatureAndVCPFeatureReply
+        self.GetVCPFeatureAndVCPFeatureReply.argtypes = [
+            ctypes.wintypes.HANDLE,
+            ctypes.wintypes.BYTE,
+            ctypes.POINTER(ctypes.wintypes.DWORD),
+            ctypes.POINTER(ctypes.wintypes.DWORD),
+            ctypes.POINTER(ctypes.wintypes.DWORD)
+        ]
+        self.GetVCPFeatureAndVCPFeatureReply.restype = ctypes.wintypes.BOOL
+
+        # SetVCPFeature
+        self.SetVCPFeature = dxva2.SetVCPFeature
+        self.SetVCPFeature.argtypes = [
+            ctypes.wintypes.HANDLE,
+            ctypes.wintypes.BYTE,
+            ctypes.wintypes.DWORD
+        ]
+        self.SetVCPFeature.restype = ctypes.wintypes.BOOL
+
         # DestroyPhysicalMonitors
         self.DestroyPhysicalMonitors = dxva2.DestroyPhysicalMonitors
         self.DestroyPhysicalMonitors.argtypes = [
@@ -282,19 +302,427 @@ def cleanup_monitors(monitors: list):
     _get_controller().cleanup_monitors(monitors)
 
 
-def control_monitor_brightness(target_brightness_percent: int, 
+def control_monitor_brightness(target_brightness_percent: int,
                                description: Optional[str] = None) -> dict:
     """
     控制显示器亮度（兼容旧 API）
-    
+
     参数:
         target_brightness_percent (int): 目标亮度百分比 (0-100)
         description (str, optional): 显示器描述关键字，None 表示控制所有显示器
-        
+
     返回:
         dict: 包含操作结果的字典
     """
     return _get_controller().control_monitor_brightness(target_brightness_percent, description)
+
+
+# --- VCP 代码常量 ---
+VCP_CONTRAST = 0x12      # 对比度
+VCP_RED_GAIN = 0x16      # 红色增益
+VCP_GREEN_GAIN = 0x18    # 绿色增益
+VCP_BLUE_GAIN = 0x1A     # 蓝色增益
+
+
+def get_vcp_feature(handle, vcp_code: int):
+    """
+    获取 VCP 功能当前值、最小值和最大值
+
+    参数:
+        handle: 显示器句柄
+        vcp_code: VCP 代码
+
+    返回:
+        tuple: (当前值，最小值，最大值) 或 (None, None, None) 如果失败
+    """
+    controller = _get_controller()
+    if not controller._loaded and not controller.load_dll():
+        return None, None, None
+
+    current = ctypes.wintypes.DWORD()
+    min_val = ctypes.wintypes.DWORD()
+    max_val = ctypes.wintypes.DWORD()
+
+    if controller.GetVCPFeatureAndVCPFeatureReply(
+        handle, vcp_code, ctypes.byref(min_val),
+        ctypes.byref(current), ctypes.byref(max_val)
+    ):
+        return current.value, min_val.value, max_val.value
+    return None, None, None
+
+
+def set_vcp_feature(handle, vcp_code: int, value: int) -> tuple:
+    """
+    设置 VCP 功能值
+
+    参数:
+        handle: 显示器句柄
+        vcp_code: VCP 代码
+        value: 目标值
+
+    返回:
+        tuple: (成功标志，消息)
+    """
+    controller = _get_controller()
+    if not controller._loaded and not controller.load_dll():
+        return False, "无法加载 dxva2.dll"
+
+    # 先获取范围
+    min_val = ctypes.wintypes.DWORD()
+    current = ctypes.wintypes.DWORD()
+    max_val = ctypes.wintypes.DWORD()
+
+    if not controller.GetVCPFeatureAndVCPFeatureReply(
+        handle, vcp_code, ctypes.byref(min_val),
+        ctypes.byref(current), ctypes.byref(max_val)
+    ):
+        err = ctypes.get_last_error()
+        return False, f"获取 VCP 信息失败 (Error Code: {err})"
+
+    actual_value = max(min_val.value, min(max_val.value, value))
+
+    if controller.SetVCPFeature(handle, vcp_code, actual_value):
+        return True, f"已设置为 {actual_value} (范围：{min_val.value}-{max_val.value})"
+    else:
+        err = ctypes.get_last_error()
+        return False, f"设置 VCP 失败 (Error Code: {err})"
+
+
+def control_vcp_feature(vcp_code: int, vcp_name: str, target_percent: int,
+                        description: Optional[str] = None) -> dict:
+    """
+    控制显示器 VCP 功能（通用函数）
+
+    参数:
+        vcp_code: VCP 代码
+        vcp_name: VCP 功能名称（用于返回消息）
+        target_percent: 目标百分比 (0-100)
+        description: 显示器描述关键字，None 表示控制所有显示器
+
+    返回:
+        dict: 包含操作结果的字典
+    """
+    if not 0 <= target_percent <= 100:
+        return {
+            "success": False,
+            "results": [],
+            "message": f"{vcp_name}必须在 0-100 之间，当前值：{target_percent}"
+        }
+
+    monitor_list = get_monitor_handles()
+
+    if not monitor_list:
+        return {
+            "success": False,
+            "results": [],
+            "message": "未检测到任何支持 DDC/CI 的物理显示器"
+        }
+
+    # 如果需要，过滤指定显示器
+    if description:
+        monitor_list = [m for m in monitor_list if description in m['description']]
+        if not monitor_list:
+            return {
+                "success": False,
+                "results": [],
+                "message": f"未找到描述中包含 '{description}' 的显示器"
+            }
+
+    results = []
+    success_count = 0
+
+    try:
+        for mon in monitor_list:
+            curr, min_val, max_val = get_vcp_feature(mon["handle"], vcp_code)
+            if curr is None:
+                results.append({
+                    "description": mon['description'],
+                    "success": False,
+                    "message": f"无法读取{vcp_name} (可能不支持该功能)"
+                })
+                continue
+
+            # 计算实际值
+            target = int((max_val - min_val) * target_percent / 100) + min_val
+            success, msg = set_vcp_feature(mon["handle"], vcp_code, target)
+
+            if success:
+                results.append({
+                    "description": mon['description'],
+                    "success": True,
+                    "message": msg
+                })
+                success_count += 1
+            else:
+                results.append({
+                    "description": mon['description'],
+                    "success": False,
+                    "message": msg
+                })
+
+        return {
+            "success": success_count == len(monitor_list),
+            "results": results,
+            "message": f"操作完成。成功：{success_count}/{len(monitor_list)} 个显示器"
+        }
+    finally:
+        cleanup_monitors(monitor_list)
+
+
+def get_vcp_feature_percent(handle, vcp_code: int):
+    """
+    获取 VCP 功能的百分比值
+
+    参数:
+        handle: 显示器句柄
+        vcp_code: VCP 代码
+
+    返回:
+        dict: 包含当前值、最小值、最大值和百分比的字典
+    """
+    curr, min_val, max_val = get_vcp_feature(handle, vcp_code)
+    if curr is None:
+        return None
+
+    percent = round((curr - min_val) / (max_val - min_val) * 100) if max_val != min_val else 0
+    return {
+        "current": curr,
+        "min": min_val,
+        "max": max_val,
+        "percent": percent
+    }
+
+
+# --- 对比度控制 ---
+
+def set_contrast(contrast_percent: int, description: Optional[str] = None) -> dict:
+    """
+    设置显示器对比度
+
+    参数:
+        contrast_percent: 对比度百分比 (0-100)
+        description: 显示器描述关键字
+
+    返回:
+        dict: 包含操作结果的字典
+    """
+    return control_vcp_feature(VCP_CONTRAST, "对比度", contrast_percent, description)
+
+
+def get_contrast(description: Optional[str] = None) -> dict:
+    """
+    获取显示器对比度信息
+
+    参数:
+        description: 显示器描述关键字
+
+    返回:
+        dict: 包含显示器对比度信息的字典
+    """
+    monitor_list = get_monitor_handles()
+
+    if not monitor_list:
+        return {
+            "success": False,
+            "message": "未检测到任何支持 DDC/CI 的物理显示器"
+        }
+
+    if description:
+        monitor_list = [m for m in monitor_list if description in m['description']]
+        if not monitor_list:
+            return {
+                "success": False,
+                "message": f"未找到描述中包含 '{description}' 的显示器"
+            }
+
+    results = []
+    try:
+        for mon in monitor_list:
+            info = get_vcp_feature_percent(mon["handle"], VCP_CONTRAST)
+            if info:
+                results.append({
+                    "description": mon['description'],
+                    "success": True,
+                    **info
+                })
+            else:
+                results.append({
+                    "description": mon['description'],
+                    "success": False,
+                    "message": "无法读取对比度"
+                })
+
+        return {
+            "success": all(r.get("success", False) for r in results),
+            "monitor_count": len(results),
+            "monitors": results
+        }
+    finally:
+        cleanup_monitors(monitor_list)
+
+
+# --- RGB 增益控制 ---
+
+def set_gain(color: str, gain_percent: int, description: Optional[str] = None) -> dict:
+    """
+    设置显示器 RGB 增益
+
+    参数:
+        color: 颜色通道 ("red", "green", "blue")
+        gain_percent: 增益百分比 (0-100)
+        description: 显示器描述关键字
+
+    返回:
+        dict: 包含操作结果的字典
+    """
+    color_map = {
+        "red": (VCP_RED_GAIN, "红色增益"),
+        "green": (VCP_GREEN_GAIN, "绿色增益"),
+        "blue": (VCP_BLUE_GAIN, "蓝色增益")
+    }
+
+    if color not in color_map:
+        return {
+            "success": False,
+            "message": f"无效的颜色通道：{color}。必须是 'red', 'green' 或 'blue'"
+        }
+
+    vcp_code, vcp_name = color_map[color]
+    return control_vcp_feature(vcp_code, vcp_name, gain_percent, description)
+
+
+def get_gain(color: str, description: Optional[str] = None) -> dict:
+    """
+    获取显示器 RGB 增益信息
+
+    参数:
+        color: 颜色通道 ("red", "green", "blue")
+        description: 显示器描述关键字
+
+    返回:
+        dict: 包含显示器增益信息的字典
+    """
+    color_map = {
+        "red": (VCP_RED_GAIN, "红色"),
+        "green": (VCP_GREEN_GAIN, "绿色"),
+        "blue": (VCP_BLUE_GAIN, "蓝色")
+    }
+
+    if color not in color_map:
+        return {
+            "success": False,
+            "message": f"无效的颜色通道：{color}。必须是 'red', 'green' 或 'blue'"
+        }
+
+    vcp_code, vcp_name = color_map[color]
+    monitor_list = get_monitor_handles()
+
+    if not monitor_list:
+        return {
+            "success": False,
+            "message": "未检测到任何支持 DDC/CI 的物理显示器"
+        }
+
+    if description:
+        monitor_list = [m for m in monitor_list if description in m['description']]
+        if not monitor_list:
+            return {
+                "success": False,
+                "message": f"未找到描述中包含 '{description}' 的显示器"
+            }
+
+    results = []
+    try:
+        for mon in monitor_list:
+            info = get_vcp_feature_percent(mon["handle"], vcp_code)
+            if info:
+                results.append({
+                    "description": mon['description'],
+                    "success": True,
+                    **info
+                })
+            else:
+                results.append({
+                    "description": mon['description'],
+                    "success": False,
+                    "message": f"无法读取{vcp_name}增益"
+                })
+
+        return {
+            "success": all(r.get("success", False) for r in results),
+            "monitor_count": len(results),
+            "monitors": results
+        }
+    finally:
+        cleanup_monitors(monitor_list)
+
+
+def get_all_gains(description: Optional[str] = None) -> dict:
+    """
+    获取显示器所有 RGB 增益信息
+
+    参数:
+        description: 显示器描述关键字
+
+    返回:
+        dict: 包含显示器所有增益信息的字典
+    """
+    monitor_list = get_monitor_handles()
+
+    if not monitor_list:
+        return {
+            "success": False,
+            "message": "未检测到任何支持 DDC/CI 的物理显示器"
+        }
+
+    if description:
+        monitor_list = [m for m in monitor_list if description in m['description']]
+        if not monitor_list:
+            return {
+                "success": False,
+                "message": f"未找到描述中包含 '{description}' 的显示器"
+            }
+
+    results = []
+    try:
+        for mon in monitor_list:
+            red_info = get_vcp_feature_percent(mon["handle"], VCP_RED_GAIN)
+            green_info = get_vcp_feature_percent(mon["handle"], VCP_GREEN_GAIN)
+            blue_info = get_vcp_feature_percent(mon["handle"], VCP_BLUE_GAIN)
+
+            monitor_result = {
+                "description": mon['description'],
+                "success": True,
+                "gains": {}
+            }
+
+            if red_info:
+                monitor_result["gains"]["red"] = red_info
+            else:
+                monitor_result["success"] = False
+                monitor_result["error"] = "无法读取红色增益"
+
+            if green_info:
+                monitor_result["gains"]["green"] = green_info
+            else:
+                monitor_result["success"] = False
+                monitor_result["error"] = "无法读取绿色增益"
+
+            if blue_info:
+                monitor_result["gains"]["blue"] = blue_info
+            else:
+                monitor_result["success"] = False
+                monitor_result["error"] = "无法读取蓝色增益"
+
+            results.append(monitor_result)
+
+        return {
+            "success": all(r.get("success", False) for r in results),
+            "monitor_count": len(results),
+            "monitors": results
+        }
+    finally:
+        cleanup_monitors(monitor_list)
 
 
 if __name__ == "__main__":
